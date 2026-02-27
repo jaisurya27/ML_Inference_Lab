@@ -1,0 +1,29 @@
+# LMCache configuration – Redis KV-cache offload backend
+# Pointed to by LMCACHE_CONFIG_FILE env var in the vLLM container.
+#
+# LMCache stores vLLM attention KV-cache chunks in Redis so they can be
+# reused across requests that share a common prefix, surviving across
+# vLLM server restarts and enabling multi-instance KV sharing.
+#
+# Reference: https://github.com/LMCache/LMCache
+
+# Number of tokens per KV-cache chunk written to Redis.
+# Smaller = finer-grained reuse; larger = fewer Redis round-trips.
+chunk_size: 256
+
+# Disable local CPU cache – rely entirely on Redis as the backing store.
+local_cpu: false
+
+# Redis connection URL (uses the "redis" docker-compose service name).
+remote_url: "redis://redis:6379"
+
+# Serialisation format for KV tensors stored in Redis.
+# "naive" = raw bytes (fastest, no extra deps).
+# Other options (if supported by your LMCache version): "safetensor", "fp8"
+remote_serde: "naive"
+
+# Optional: maximum local CPU cache size in GB (0 = disabled).
+# max_local_cpu_size: 0
+
+# Optional: pipeline Redis writes for higher throughput.
+# pipelined_backend: false

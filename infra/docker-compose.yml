@@ -1,0 +1,91 @@
+# Stateful Inference Lab — docker-compose (Ollama edition, Mac-native)
+#
+# Run from repo root:   docker compose -f infra/docker-compose.yml up --build
+# Or:                   cd infra && docker compose up --build
+#
+# Ports exposed on the host:
+#   6380  → Redis   (6379 internal)  — available for session cache / future use
+#   11434 → Ollama  (OpenAI-compatible at /v1/chat/completions)
+#   8080  → Gateway (proxy + embeddings + observability)
+
+name: stateful-inference-lab
+
+services:
+
+  # ── Redis ──────────────────────────────────────────────────────────────────
+  # General-purpose backing store. With a vLLM backend LMCache would write
+  # KV-cache chunks here; with Ollama it is available for rate-limiting,
+  # session state, or future KV-cache experiments.
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    ports:
+      - "6380:6379"          # 6380 on host to avoid clashes with local Redis
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 5s
+    networks:
+      - lab
+
+  # ── Ollama ─────────────────────────────────────────────────────────────────
+  # Mac-native LLM server (works on Apple Silicon and Intel via Docker).
+  # On first boot the entrypoint pulls the model; subsequent starts use the
+  # persisted volume so the download is skipped.
+  # OpenAI-compatible endpoint: http://ollama:11434/v1
+  ollama:
+    build:
+      context: ./ollama
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    ports:
+      - "11434:11434"
+    environment:
+      OLLAMA_MODEL:      "${OLLAMA_MODEL:-qwen2.5:0.5b}"
+      OLLAMA_KEEP_ALIVE: "${OLLAMA_KEEP_ALIVE:-24h}"    # keep model loaded in RAM
+      OLLAMA_NUM_CTX:    "${OLLAMA_NUM_CTX:-4096}"       # context window size
+    volumes:
+      - ollama_models:/root/.ollama    # persists pulled model weights across restarts
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://localhost:11434/api/tags"]
+      interval: 15s
+      timeout: 5s
+      retries: 30
+      start_period: 180s    # first boot downloads the model — be patient
+    networks:
+      - lab
+
+  # ── Gateway ────────────────────────────────────────────────────────────────
+  gateway:
+    build:
+      context: ../gateway
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    environment:
+      LLM_BASE_URL:    "http://ollama:11434"
+      EMBED_MODEL_ID:  "${EMBED_MODEL_ID:-sentence-transformers/all-MiniLM-L6-v2}"
+      SYSTEM_PROMPT:   "${SYSTEM_PROMPT:-}"
+      CANONICALIZE:    "${CANONICALIZE:-true}"
+      LOGS_DIR:        "/logs"
+    volumes:
+      - ../logs:/logs                         # JSONL request logs (bind-mount)
+      - embed_cache:/root/.cache/huggingface  # sentence-transformers model cache
+    depends_on:
+      ollama:
+        condition: service_healthy    # wait until Ollama has pulled its model
+    networks:
+      - lab
+
+# ── Named volumes ───────────────────────────────────────────────────────────
+volumes:
+  ollama_models:   # Ollama pulled model weights
+  embed_cache:     # Gateway sentence-transformers model
+
+# ── Network ─────────────────────────────────────────────────────────────────
+networks:
+  lab:
+    driver: bridge
